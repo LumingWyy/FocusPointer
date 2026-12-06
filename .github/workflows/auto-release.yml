@@ -103,17 +103,16 @@ jobs:
             else
               CHANGES=$(git log "${LAST_TAG}..HEAD" --pretty=format:"- %s (%h)")
             fi
-
-            cat > release-notes.md <<EOF
-## 🎉 What's New / 更新内容
-
-${CHANGES}
-
-## 📥 Installation / 安装
-
-1. Download \`Aura-${{ steps.info.outputs.version }}.dmg\` and drag **Aura** to **Applications**.
-2. Grant Accessibility permission in **System Settings > Privacy & Security > Accessibility**.
-EOF
+            {
+              echo "## 🎉 What's New / 更新内容"
+              echo ""
+              echo "${CHANGES}"
+              echo ""
+              echo "## 📥 Installation / 安装"
+              echo ""
+              echo "1. Download \`Aura-${{ steps.info.outputs.version }}.dmg\` and drag **Aura** to **Applications**."
+              echo "2. Grant Accessibility permission in **System Settings > Privacy & Security > Accessibility**."
+            } > release-notes.md
           fi
 
           {
