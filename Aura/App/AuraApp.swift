@@ -1,15 +1,19 @@
 import SwiftUI
 
 /// Aura 主应用入口
-/// 菜单栏应用,提供鼠标高亮功能
+/// 常驻 macOS 菜单栏，提供低延迟演示聚光与框选高亮
 @main
 struct AuraApp: App {
-    /// 应用状态管理
     @StateObject private var appState = AppState.shared
 
     var body: some Scene {
-        MenuBarExtra(appState.highlightOn ? "Aura • On" : "Aura • Off", systemImage: "sparkles") {
+        MenuBarExtra {
             MenuBarView(appState: appState, highlightManager: appState.highlightManager)
+        } label: {
+            Image(systemName: appState.highlightOn ? "target" : "circle.dashed")
+                .symbolRenderingMode(.hierarchical)
+                .accessibilityLabel(appState.highlightOn ? "Aura Active" : "Aura Paused")
         }
+        .menuBarExtraStyle(.window)
     }
 }

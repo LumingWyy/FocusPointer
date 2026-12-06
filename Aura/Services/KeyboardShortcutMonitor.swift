@@ -1,59 +1,103 @@
 import Cocoa
 import Combine
+import os
 
 /// 键盘快捷键监听协议
 protocol KeyboardShortcutMonitoring: AnyObject {
     var toggleRequested: AnyPublisher<Void, Never> { get }
+    var flashRequested: AnyPublisher<Void, Never> { get }
+    var settingsRequested: AnyPublisher<Void, Never> { get }
     func startMonitoring()
     func stopMonitoring()
 }
 
-/// Global keyboard monitor: toggle on Control+Option+Command+H
-final class KeyboardShortcutMonitor: KeyboardShortcutMonitoring {
-    // MARK: - Public publisher
-    private let toggleSubject = PassthroughSubject<Void, Never>()
-    var toggleRequested: AnyPublisher<Void, Never> { toggleSubject.eraseToAnyPublisher() }
+extension KeyboardShortcutMonitoring {
+    var flashRequested: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
+    var settingsRequested: AnyPublisher<Void, Never> { Empty().eraseToAnyPublisher() }
+}
 
-    // MARK: - Private state
-    private var keyMonitor: Any?
+/// 全局与本地键盘快捷键监听器
+/// - ⌃⌥⌘H: 切换高亮开关
+/// - ⌃⌥⌘F: 闪现定位当前鼠标位置
+/// - ⌃⌥⌘,: 打开设置面板
+final class KeyboardShortcutMonitor: KeyboardShortcutMonitoring {
+    // MARK: - Public Publishers
+
+    private let toggleSubject = PassthroughSubject<Void, Never>()
+    private let flashSubject = PassthroughSubject<Void, Never>()
+    private let settingsSubject = PassthroughSubject<Void, Never>()
+
+    var toggleRequested: AnyPublisher<Void, Never> { toggleSubject.eraseToAnyPublisher() }
+    var flashRequested: AnyPublisher<Void, Never> { flashSubject.eraseToAnyPublisher() }
+    var settingsRequested: AnyPublisher<Void, Never> { settingsSubject.eraseToAnyPublisher() }
+
+    // MARK: - Private State
+
+    private let logger = Logger(subsystem: "com.aura.Aura", category: "KeyboardShortcutMonitor")
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
     private var isMonitoring = false
 
-    // Key codes
-    private let keycodeH: Int = 4 // 'H'
+    // Virtual key codes (ANSI/JIS layout independent)
+    private let keycodeF: UInt16 = 3      // 'F'
+    private let keycodeH: UInt16 = 4      // 'H'
+    private let keycodeComma: UInt16 = 43 // ','
 
-    deinit { stopMonitoring() }
+    deinit {
+        stopMonitoring()
+    }
 
     // MARK: - Monitoring
+
     func startMonitoring() {
         guard !isMonitoring else { return }
 
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            self?.handleKeyDown(event)
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            _ = self?.handleKeyDown(event)
+        }
+
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self = self else { return event }
+            return self.handleKeyDown(event) ? nil : event
         }
 
         isMonitoring = true
-        print("⌨️ Keyboard monitor installed (Ctrl+Option+Cmd+H to toggle)")
+        logger.debug("Keyboard shortcuts active (⌃⌥⌘H toggle, ⌃⌥⌘F flash, ⌃⌥⌘, settings)")
     }
 
     func stopMonitoring() {
         guard isMonitoring else { return }
-        if let m = keyMonitor { NSEvent.removeMonitor(m) }
-        keyMonitor = nil
+        if let gm = globalMonitor { NSEvent.removeMonitor(gm) }
+        if let lm = localMonitor { NSEvent.removeMonitor(lm) }
+        globalMonitor = nil
+        localMonitor = nil
         isMonitoring = false
     }
 
-    // MARK: - Logic
-    private func handleKeyDown(_ event: NSEvent) {
-        if event.isARepeat { return }
-        let code = Int(event.keyCode)
-        let flags = event.modifierFlags
-        let required: NSEvent.ModifierFlags = [.control, .option, .command]
+    // MARK: - Key Matching
 
-        if code == keycodeH && flags.isSuperset(of: required) {
-            #if DEBUG
-            print("⌨️ Ctrl+Option+Cmd+H matched → toggle")
-            #endif
+    /// 返回是否命中并消费了快捷键
+    @discardableResult
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard !event.isARepeat else { return false }
+
+        let relevantModifiers = event.modifierFlags.intersection([.control, .option, .command, .shift])
+        let hyperChord: NSEvent.ModifierFlags = [.control, .option, .command]
+
+        guard relevantModifiers == hyperChord else { return false }
+
+        switch event.keyCode {
+        case keycodeH:
             toggleSubject.send(())
+            return true
+        case keycodeF:
+            flashSubject.send(())
+            return true
+        case keycodeComma:
+            settingsSubject.send(())
+            return true
+        default:
+            return false
         }
     }
 }

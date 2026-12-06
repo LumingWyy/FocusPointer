@@ -1,30 +1,30 @@
 import Foundation
 import Combine
+import os
 
-/// Settings manager
-/// Persists and manages user settings
+/// 设置持久化管理服务
+/// 复用编码器实例并过滤无变化写入，降低高频控件调节时的磁盘序列化开销
 final class SettingsManager: ObservableObject {
     // MARK: - Published Properties
 
-    /// Current settings
     @Published var settings: HighlightSettings {
         didSet {
+            guard settings != oldValue else { return }
             saveSettings()
         }
     }
 
     // MARK: - Private Properties
 
-    /// UserDefaults key
-    private let settingsKey = "com.aura.highlightSettings"
+    private static let settingsKey = "com.aura.highlightSettings"
+    private static let sharedEncoder = JSONEncoder()
+    private static let sharedDecoder = JSONDecoder()
 
-    /// UserDefaults instance
+    private let logger = Logger(subsystem: "com.aura.Aura", category: "SettingsManager")
     private let userDefaults: UserDefaults
 
     // MARK: - Initialization
 
-    /// Initialize settings manager
-    /// - Parameter userDefaults: injected for tests
     init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
         self.settings = Self.loadSettings(from: userDefaults) ?? .default
@@ -32,42 +32,30 @@ final class SettingsManager: ObservableObject {
 
     // MARK: - Public Methods
 
-    /// Reset to default settings
+    /// 重置为默认设置
     func resetToDefault() {
         settings = .default
-        print("✨ Settings reset to default")
     }
 
     // MARK: - Private Methods
 
-    /// Save settings
     private func saveSettings() {
         do {
-            let encoder = JSONEncoder()
-            let data = try encoder.encode(settings)
-            userDefaults.set(data, forKey: settingsKey)
-            print("💾 Settings saved")
+            let data = try Self.sharedEncoder.encode(settings)
+            userDefaults.set(data, forKey: Self.settingsKey)
         } catch {
-            print("❌ Failed to save settings: \(error.localizedDescription)")
+            logger.error("Failed to save settings: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Load settings from UserDefaults
-    /// - Parameter userDefaults: storage
-    /// - Returns: decoded settings if any
     private static func loadSettings(from userDefaults: UserDefaults) -> HighlightSettings? {
-        guard let data = userDefaults.data(forKey: "com.aura.highlightSettings") else {
-            print("📋 No saved settings found; using defaults")
+        guard let data = userDefaults.data(forKey: settingsKey) else {
             return nil
         }
 
         do {
-            let decoder = JSONDecoder()
-            let settings = try decoder.decode(HighlightSettings.self, from: data)
-            print("✅ Settings loaded")
-            return settings
+            return try sharedDecoder.decode(HighlightSettings.self, from: data)
         } catch {
-            print("❌ Failed to load settings: \(error.localizedDescription)")
             return nil
         }
     }

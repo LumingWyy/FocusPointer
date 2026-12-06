@@ -1,61 +1,68 @@
 import SwiftUI
 import AppKit
 
-/// Settings window controller
-/// Manages the settings window lifecycle
+/// 设置窗口生命周期控制器
+/// 采用原生透明标题栏融合设计，确保单实例复用与可靠关闭
+@MainActor
 final class SettingsWindowController: NSObject {
     // MARK: - Properties
 
-    /// Window instance
     private var window: NSWindow?
-
-    /// Settings manager
     private let settingsManager: SettingsManager
+    private weak var appState: AppState?
 
     // MARK: - Initialization
 
-    init(settingsManager: SettingsManager) {
+    init(settingsManager: SettingsManager, appState: AppState? = nil) {
         self.settingsManager = settingsManager
+        self.appState = appState
     }
 
     // MARK: - Public Methods
 
-    /// Show settings window
+    /// 显示或置前设置窗口
     func show() {
-        // If window exists, bring to front
         if let existingWindow = window {
+            existingWindow.orderFrontRegardless()
             existingWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        // Create new window
-        let settingsView = SettingsView(settingsManager: settingsManager)
+        let settingsView = SettingsView(
+            settingsManager: settingsManager,
+            appState: appState,
+            onClose: { [weak self] in
+                self?.close()
+            }
+        )
         let hostingView = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 500, height: 600),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
 
-        window.center()
+        window.minSize = NSSize(width: 540, height: 620)
+        window.maxSize = NSSize(width: 720, height: 900)
         window.title = "Aura Settings"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
         window.contentView = hostingView
         window.isReleasedWhenClosed = false
-        window.makeKeyAndOrderFront(nil)
-
-        // Set delegate to handle close
+        window.center()
         window.delegate = self
 
         self.window = window
 
-        // Activate app
+        window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Close settings window
+    /// 关闭设置窗口
     func close() {
         window?.close()
     }
@@ -65,7 +72,6 @@ final class SettingsWindowController: NSObject {
 
 extension SettingsWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
-        // Keep reference
-        print("⚙️ Settings window closed")
+        // 保留控制器与窗口实例以便下次毫秒级唤起
     }
 }

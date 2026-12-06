@@ -190,10 +190,13 @@ struct AuraIconViewSimple: View {
 
 // MARK: - Preview
 
-#Preview("1024x1024") {
-    AuraIconView()
+#if DEBUG
+struct AuraIconView_Previews: PreviewProvider {
+    static var previews: some View {
+        AuraIconView()
+            .previewDisplayName("1024x1024")
+        AuraIconViewSimple()
+            .previewDisplayName("32x32")
+    }
 }
-
-#Preview("32x32") {
-    AuraIconViewSimple()
-}
+#endif

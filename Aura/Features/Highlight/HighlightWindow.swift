@@ -1,39 +1,56 @@
 import Cocoa
-import SwiftUI
+import QuartzCore
 
-/// 高亮效果窗口
-/// 支持拖拽绘制矩形边框的全屏覆盖层
+/// 高亮效果覆盖窗口
+/// 采用纯 Core Animation (CAGradientLayer + CAShapeLayer) GPU 离屏合成引擎：
+/// - 闲置时 0% CPU、0 字节帧缓冲占用
+/// - 拖拽与驻留期间由 macOS WindowServer 原生 60/120Hz ProMotion 驱动旋转渐变
+/// - 代数令牌 (animationGeneration) 消除快速连击时的淡出竞态抖动
 final class HighlightWindow: NSWindow {
     // MARK: - Properties
 
     /// 当前设置
     private var settings: HighlightSettings
 
-    /// 边框尺寸（用于调试闪现预览）
+    /// 边框基础尺寸（用于闪现定位预览）
     private var borderSize: CGFloat {
-        settings.borderThickness.circleSize
+        settings.effectiveHaloDiameter
     }
 
-    /// 拖拽起点（屏幕坐标）
+    /// 拖拽起点（全局屏幕坐标）
     private var dragStart: CGPoint?
 
-    /// 供 SwiftUI 视图绑定的矩形模型
-    private let rectModel = RectModel()
+    /// 当前鼠标拖拽中是否已超过智能模式切换阈值
+    private var hasExceededDragThreshold = false
 
-    /// 当前活动屏幕（用于多显示器）
-    private var activeScreen: NSScreen?
+    /// 智能模式从光环切换为框选矩形的像素阈值
+    private let smartDragThreshold: CGFloat = 8.0
+
+    /// 当前覆盖窗口对应的屏幕区域
+    private var activeCanvasFrame: CGRect = .zero
+
+    /// 动画代数令牌，防止上一次淡出回调误关新一次点击窗口
+    private var animationGeneration: UInt64 = 0
+
+    /// 高性能 Core Animation 画布视图
+    private let canvasView: HighlightCanvasView
+
+    // MARK: - Window Capabilities
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 
     // MARK: - Initialization
 
     init(settings: HighlightSettings = .default) {
         self.settings = settings
+        self.canvasView = HighlightCanvasView(settings: settings)
 
-        // 创建一个覆盖全屏的透明窗口
         super.init(
             contentRect: .zero,
             styleMask: [.borderless],
             backing: .buffered,
-            defer: false
+            defer: true
         )
 
         setupWindow()
@@ -42,109 +59,121 @@ final class HighlightWindow: NSWindow {
     // MARK: - Setup
 
     private func setupWindow() {
-        // 窗口配置
-        self.isOpaque = false
-        self.backgroundColor = .clear
-        self.level = .screenSaver  // 显示在所有窗口之上
-        self.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        self.ignoresMouseEvents = true  // 不拦截鼠标事件
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .screenSaver
+        collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle
+        ]
+        ignoresMouseEvents = true
+        animationBehavior = .none
+        isReleasedWhenClosed = false
 
-        updateContent()
+        canvasView.frame = .zero
+        canvasView.autoresizingMask = [.width, .height]
+        contentView = canvasView
     }
 
-    /// 更新窗口内容
-    private func updateContent() {
-        let hostingView = NSHostingView(
-            rootView: HighlightRectView(
-                rectModel: rectModel,
-                colors: settings.colorTheme.colors,
-                lineWidth: settings.borderThickness.lineWidth
-            )
-        )
+    // MARK: - Settings Synchronization
 
-        // 使用容器视图和自动布局，确保内容始终充满窗口
-        let container = NSView(frame: NSRect(origin: .zero, size: self.frame.size))
-        container.translatesAutoresizingMaskIntoConstraints = false
-
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(hostingView)
-
-        NSLayoutConstraint.activate([
-            hostingView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            hostingView.topAnchor.constraint(equalTo: container.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
-
-        self.contentView = container
-    }
-
-    /// 更新设置
-    /// - Parameter settings: 新的设置
+    /// 实时应用新设置
     func updateSettings(_ settings: HighlightSettings) {
         self.settings = settings
-        updateContent()
+        canvasView.updateSettings(settings)
     }
 
-    // MARK: - Public Methods
+    // MARK: - Public Presentation API
 
-    /// 开始拖拽矩形（左键按下）
-    /// - Parameter start: 起点（屏幕坐标）
+    /// 开始点击或拖拽高亮（鼠标按下）
     func beginDrag(at start: CGPoint) {
-        self.dragStart = start
-        self.activeScreen = screen(containing: start) ?? NSScreen.main
-        if let screen = activeScreen {
-            setFrame(screen.frame, display: true)
-        }
+        animationGeneration &+= 1
+        dragStart = start
+        hasExceededDragThreshold = false
+
+        let targetScreen = screen(containing: start) ?? NSScreen.main
+        prepareWindowCanvas(for: targetScreen)
+
+        canvasView.activateAnimations()
         updateDrag(to: start)
 
-        // 显示窗口并添加淡入动画
-        self.alphaValue = 0
-        self.orderFront(nil)
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.1
-            self.animator().alphaValue = 1.0
+        if settings.showClickRipple && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let localPoint = CGPoint(
+                x: start.x - activeCanvasFrame.minX,
+                y: start.y - activeCanvasFrame.minY
+            )
+            canvasView.triggerClickRipple(
+                at: localPoint,
+                diameter: settings.effectiveHaloDiameter
+            )
         }
+
+        presentWindowSmoothly()
     }
 
-    /// 拖拽更新（移动中）
+    /// 鼠标移动/拖拽更新（零隐式动画延迟）
     func updateDrag(to current: CGPoint) {
-        guard let start = dragStart, let screen = activeScreen ?? NSScreen.main else { return }
-        let startLocalX = start.x - screen.frame.minX
-        let startLocalY = start.y - screen.frame.minY
-        let currLocalX = current.x - screen.frame.minX
-        let currLocalY = current.y - screen.frame.minY
+        guard let start = dragStart else { return }
 
-        let minX = min(startLocalX, currLocalX)
-        let minY = min(startLocalY, currLocalY)
-        // 保证最小尺寸，避免点击不拖动时不可见
-        let minSize: CGFloat = max(settings.borderThickness.lineWidth, 2)
-        let width = max(abs(currLocalX - startLocalX), minSize)
-        let height = max(abs(currLocalY - startLocalY), minSize)
-        let rect = CGRect(x: minX, y: minY, width: width, height: height)
+        // 若跨显示器拖拽，动态扩展画布以无缝覆盖多屏
+        if !activeCanvasFrame.contains(current), let currentScreen = screen(containing: current) {
+            let expanded = activeCanvasFrame.union(currentScreen.frame)
+            if expanded != activeCanvasFrame {
+                activeCanvasFrame = expanded
+                setFrame(expanded, display: false)
+                canvasView.updateBackingScale(bestScaleFactor(for: expanded))
+            }
+        }
 
-        #if DEBUG
-        print("🧭 activeScreen=\(screen.frame) start=\(start) current=\(current) localRect=\(rect)")
-        #endif
+        let startLocal = CGPoint(
+            x: start.x - activeCanvasFrame.minX,
+            y: start.y - activeCanvasFrame.minY
+        )
+        let currentLocal = CGPoint(
+            x: current.x - activeCanvasFrame.minX,
+            y: current.y - activeCanvasFrame.minY
+        )
 
-        rectModel.rect = rect
+        let distance = hypot(currentLocal.x - startLocal.x, currentLocal.y - startLocal.y)
+        if distance >= smartDragThreshold {
+            hasExceededDragThreshold = true
+        }
+
+        let shapeSpec = computeShapeSpec(start: startLocal, current: currentLocal)
+        canvasView.renderShape(shapeSpec)
     }
 
-    /// 隐藏高亮效果
-    /// - Parameter completion: 隐藏完成回调
+    /// 平滑淡出隐藏高亮并在完成后释放 GPU 资源
     func hide(completion: (() -> Void)? = nil) {
+        let generation = animationGeneration
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let fadeDuration = reduceMotion ? 0.08 : settings.fadeSpeed.duration
+
         NSAnimationContext.runAnimationGroup(
             { context in
-                context.duration = 0.8
+                context.duration = fadeDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                self.animator().alphaValue = 0
+                self.animator().alphaValue = 0.0
             },
-            completionHandler: {
+            completionHandler: { [weak self] in
+                guard let self = self else {
+                    completion?()
+                    return
+                }
+                // 仅当期间没有发生新的点击时才回收窗口资源
+                guard self.animationGeneration == generation else {
+                    completion?()
+                    return
+                }
                 self.orderOut(nil)
                 self.dragStart = nil
-                self.activeScreen = nil
-                self.rectModel.rect = nil
+                self.hasExceededDragThreshold = false
+                self.activeCanvasFrame = .zero
+                self.canvasView.deactivateAndReleaseResources()
+                self.setFrame(.zero, display: false)
                 completion?()
             }
         )
@@ -155,85 +184,459 @@ final class HighlightWindow: NSWindow {
         updateDrag(to: location)
     }
 
-    /// 兼容：在某点显示固定尺寸的预览矩形（用于调试闪现）
+    /// 在指定位置闪现一次聚光光环（用于定位光标与调试预览）
     func show(at location: CGPoint) {
-        self.activeScreen = screen(containing: location) ?? NSScreen.main
-        if let screen = activeScreen {
-            setFrame(screen.frame, display: true)
-            let size = borderSize
-            let originX = location.x - size / 2 - screen.frame.minX
-            let originY = location.y - size / 2 - screen.frame.minY
-            rectModel.rect = CGRect(x: originX, y: originY, width: size, height: size)
+        animationGeneration &+= 1
+        dragStart = nil
+        hasExceededDragThreshold = false
+
+        let targetScreen = screen(containing: location) ?? NSScreen.main
+        prepareWindowCanvas(for: targetScreen)
+
+        let size = borderSize
+        let localCenter = CGPoint(
+            x: location.x - activeCanvasFrame.minX,
+            y: location.y - activeCanvasFrame.minY
+        )
+        let rect = CGRect(
+            x: localCenter.x - size / 2,
+            y: localCenter.y - size / 2,
+            width: size,
+            height: size
+        )
+
+        canvasView.activateAnimations()
+        canvasView.renderShape(.circle(rect: rect))
+
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            canvasView.triggerClickRipple(at: localCenter, diameter: size * 1.15)
         }
 
-        self.alphaValue = 0
-        self.orderFront(nil)
+        presentWindowSmoothly()
+    }
+
+    // MARK: - Private Geometry & Presentation Helpers
+
+    private func prepareWindowCanvas(for screen: NSScreen?) {
+        let targetFrame = screen?.frame ?? NSScreen.main?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        if activeCanvasFrame != targetFrame {
+            activeCanvasFrame = targetFrame
+            setFrame(targetFrame, display: false)
+        }
+        let scale = screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        canvasView.updateBackingScale(scale)
+    }
+
+    private func presentWindowSmoothly() {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !isVisible || alphaValue < 0.05 {
+            alphaValue = 0.0
+            orderFrontRegardless()
+        }
+
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.1
+            context.duration = reduceMotion ? 0.04 : 0.11
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             self.animator().alphaValue = 1.0
         }
     }
 
-    // MARK: - Helpers
+    private func computeShapeSpec(start: CGPoint, current: CGPoint) -> HighlightShapeSpec {
+        let haloDiameter = settings.effectiveHaloDiameter
+
+        switch settings.highlightMode {
+        case .halo:
+            let rect = CGRect(
+                x: current.x - haloDiameter / 2,
+                y: current.y - haloDiameter / 2,
+                width: haloDiameter,
+                height: haloDiameter
+            )
+            return .circle(rect: rect)
+
+        case .frame:
+            return makeRoundedRectSpec(start: start, current: current, minDimension: 28)
+
+        case .smart:
+            if !hasExceededDragThreshold {
+                let rect = CGRect(
+                    x: current.x - haloDiameter / 2,
+                    y: current.y - haloDiameter / 2,
+                    width: haloDiameter,
+                    height: haloDiameter
+                )
+                return .circle(rect: rect)
+            } else {
+                return makeRoundedRectSpec(start: start, current: current, minDimension: 22)
+            }
+        }
+    }
+
+    private func makeRoundedRectSpec(start: CGPoint, current: CGPoint, minDimension: CGFloat) -> HighlightShapeSpec {
+        let rawWidth = abs(current.x - start.x)
+        let rawHeight = abs(current.y - start.y)
+
+        let width = max(rawWidth, minDimension)
+        let height = max(rawHeight, minDimension)
+
+        let originX: CGFloat = rawWidth < minDimension
+            ? (start.x + current.x) / 2 - width / 2
+            : min(start.x, current.x)
+        let originY: CGFloat = rawHeight < minDimension
+            ? (start.y + current.y) / 2 - height / 2
+            : min(start.y, current.y)
+
+        let rect = CGRect(x: originX, y: originY, width: width, height: height)
+        let cornerRadius = min(14, min(width, height) * 0.24)
+        return .roundedRect(rect: rect, cornerRadius: cornerRadius)
+    }
+
     private func screen(containing point: CGPoint) -> NSScreen? {
         NSScreen.screens.first { $0.frame.contains(point) }
     }
+
+    private func bestScaleFactor(for frame: CGRect) -> CGFloat {
+        NSScreen.screens
+            .filter { $0.frame.intersects(frame) }
+            .map(\.backingScaleFactor)
+            .max() ?? 2.0
+    }
 }
 
-// MARK: - SwiftUI 视图与模型
+// MARK: - Highlight Shape Specification
 
-/// 供视图绑定的矩形模型
-@MainActor
-private final class RectModel: ObservableObject {
-    @Published var rect: CGRect? = nil
+private enum HighlightShapeSpec: Equatable {
+    case circle(rect: CGRect)
+    case roundedRect(rect: CGRect, cornerRadius: CGFloat)
+
+    var boundingRect: CGRect {
+        switch self {
+        case .circle(let rect):
+            return rect
+        case .roundedRect(let rect, _):
+            return rect
+        }
+    }
 }
 
-/// 矩形高亮视图（全屏），仅描边
-private struct HighlightRectView: View {
-    @ObservedObject var rectModel: RectModel
-    let colors: [Color]
-    let lineWidth: CGFloat
+// MARK: - Core Animation GPU Canvas View
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0/30.0)) { timeline in
-            // 动态旋转渐变方向
-            let seconds = timeline.date.timeIntervalSinceReferenceDate
-            let period: Double = 2.0
-            let t = (seconds.truncatingRemainder(dividingBy: period)) / period
-            let theta = 2 * .pi * t
+/// 纯图层驱动视图（不重写 draw(_:)，根图层 0 字节纹理开销）
+private final class HighlightCanvasView: NSView {
+    // MARK: - Sublayers
 
-            // 根据角度计算起止点
-            let sx = 0.5 + 0.5 * cos(theta)
-            let sy = 0.5 + 0.5 * sin(theta)
-            let ex = 0.5 - 0.5 * cos(theta)
-            let ey = 0.5 - 0.5 * sin(theta)
-            let start = UnitPoint(x: sx, y: sy)
-            let end = UnitPoint(x: ex, y: ey)
+    private let tintLayer = CAShapeLayer()
+    private let outerBloomLayer = CAShapeLayer()
+    private let innerBloomLayer = CAShapeLayer()
+    private let gradientContainerLayer = CALayer()
+    private let conicGradientLayer = CAGradientLayer()
+    private let strokeMaskLayer = CAShapeLayer()
+    private let innerHairlineLayer = CAShapeLayer()
+    private let rippleLayer = CAShapeLayer()
 
-            GeometryReader { proxy in
-                ZStack {
-                    if let rect = rectModel.rect {
-                        // rect 的坐标以屏幕底边为 0，SwiftUI 在 macOS 中容器通常为翻转坐标
-                        // 因此需要将 y 轴翻转到视图坐标：y' = H - midY
-                        let flippedMidY = proxy.size.height - rect.midY
+    // MARK: - State
 
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    gradient: Gradient(colors: colors),
-                                    startPoint: start,
-                                    endPoint: end
-                                ),
-                                lineWidth: lineWidth
-                            )
-                            .frame(width: rect.width, height: rect.height)
-                            .position(x: rect.midX, y: flippedMidY)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.clear)
-                .ignoresSafeArea()
+    private var settings: HighlightSettings
+    private var lastShapeSpec: HighlightShapeSpec?
+    private var isAnimating = false
+    private let rotationAnimationKey = "com.aura.conicRotation"
+
+    // MARK: - Initialization
+
+    init(settings: HighlightSettings) {
+        self.settings = settings
+        super.init(frame: .zero)
+        setupLayers()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    // MARK: - Layer Hierarchy Setup
+
+    private func setupLayers() {
+        wantsLayer = true
+        guard let rootLayer = layer else { return }
+        rootLayer.isGeometryFlipped = false
+        rootLayer.backgroundColor = nil
+
+        // 1. 区域聚光微弱底色层
+        tintLayer.fillColor = nil
+        tintLayer.strokeColor = nil
+
+        // 2. 双层矢量外发光（避免高斯阴影模糊在 120Hz 大矩形拖拽时的离屏光栅化开销）
+        outerBloomLayer.fillColor = nil
+        outerBloomLayer.lineCap = .round
+        outerBloomLayer.lineJoin = .round
+
+        innerBloomLayer.fillColor = nil
+        innerBloomLayer.lineCap = .round
+        innerBloomLayer.lineJoin = .round
+
+        // 3. 圆锥渐变描边容器 + 遮罩
+        conicGradientLayer.type = .conic
+        conicGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+        conicGradientLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+
+        strokeMaskLayer.fillColor = nil
+        strokeMaskLayer.strokeColor = CGColor(gray: 1.0, alpha: 1.0)
+        strokeMaskLayer.lineCap = .round
+        strokeMaskLayer.lineJoin = .round
+
+        gradientContainerLayer.addSublayer(conicGradientLayer)
+        gradientContainerLayer.mask = strokeMaskLayer
+
+        // 4. 高对比度玻璃内高光细线
+        innerHairlineLayer.fillColor = nil
+        innerHairlineLayer.strokeColor = CGColor(gray: 1.0, alpha: 0.32)
+        innerHairlineLayer.lineWidth = 1.0
+
+        // 5. 点击瞬间脉冲波纹层
+        rippleLayer.fillColor = nil
+        rippleLayer.opacity = 0.0
+
+        rootLayer.addSublayer(tintLayer)
+        rootLayer.addSublayer(outerBloomLayer)
+        rootLayer.addSublayer(innerBloomLayer)
+        rootLayer.addSublayer(gradientContainerLayer)
+        rootLayer.addSublayer(innerHairlineLayer)
+        rootLayer.addSublayer(rippleLayer)
+
+        applyThemeStyle()
+    }
+
+    // MARK: - Configuration Updates
+
+    func updateSettings(_ newSettings: HighlightSettings) {
+        let previous = settings
+        settings = newSettings
+        applyThemeStyle()
+
+        if previous.animateGradient != newSettings.animateGradient {
+            if isAnimating {
+                syncRotationAnimation()
             }
+        }
+
+        if let currentShape = lastShapeSpec {
+            renderShape(currentShape)
+        }
+    }
+
+    func updateBackingScale(_ scale: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let layers: [CALayer] = [
+            tintLayer,
+            outerBloomLayer,
+            innerBloomLayer,
+            gradientContainerLayer,
+            conicGradientLayer,
+            strokeMaskLayer,
+            innerHairlineLayer,
+            rippleLayer
+        ]
+        for sublayer in layers {
+            sublayer.contentsScale = scale
+        }
+        CATransaction.commit()
+    }
+
+    // MARK: - Animation Lifecycle
+
+    func activateAnimations() {
+        isAnimating = true
+        syncRotationAnimation()
+    }
+
+    func deactivateAndReleaseResources() {
+        isAnimating = false
+        lastShapeSpec = nil
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        conicGradientLayer.removeAnimation(forKey: rotationAnimationKey)
+        rippleLayer.removeAllAnimations()
+        rippleLayer.opacity = 0.0
+
+        tintLayer.path = nil
+        outerBloomLayer.path = nil
+        innerBloomLayer.path = nil
+        strokeMaskLayer.path = nil
+        innerHairlineLayer.path = nil
+        rippleLayer.path = nil
+
+        gradientContainerLayer.frame = .zero
+        conicGradientLayer.frame = .zero
+        CATransaction.commit()
+    }
+
+    // MARK: - High-Frequency Shape Rendering
+
+    func renderShape(_ spec: HighlightShapeSpec) {
+        lastShapeSpec = spec
+
+        let lineWidth = settings.borderThickness.lineWidth
+        let margin = max(lineWidth * 3.2, 18.0)
+        let targetRect = spec.boundingRect
+        let containerFrame = targetRect.insetBy(dx: -margin, dy: -margin).integral
+
+        let localRect = CGRect(
+            x: targetRect.minX - containerFrame.minX,
+            y: targetRect.minY - containerFrame.minY,
+            width: targetRect.width,
+            height: targetRect.height
+        )
+
+        let localPath = buildCGPath(for: spec, in: localRect)
+        let innerRect = localRect.insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5)
+        let innerPath: CGPath? = innerRect.width > 4 && innerRect.height > 4
+            ? buildCGPath(for: spec, in: innerRect)
+            : nil
+
+        // 确保旋转 360° 时圆锥渐变图层完全覆盖矩形四角
+        let diagonal = ceil(hypot(containerFrame.width, containerFrame.height)) + 4.0
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        // 填充与外发光层仅占据高亮形状局部边界，不分配全屏纹理
+        tintLayer.frame = containerFrame
+        tintLayer.path = localPath
+
+        outerBloomLayer.frame = containerFrame
+        outerBloomLayer.path = localPath
+        outerBloomLayer.lineWidth = lineWidth + 10.0
+
+        innerBloomLayer.frame = containerFrame
+        innerBloomLayer.path = localPath
+        innerBloomLayer.lineWidth = lineWidth + 4.5
+
+        // 圆锥渐变容器与遮罩
+        gradientContainerLayer.frame = containerFrame
+        strokeMaskLayer.frame = gradientContainerLayer.bounds
+        strokeMaskLayer.lineWidth = lineWidth
+        strokeMaskLayer.path = localPath
+
+        let currentTransform = conicGradientLayer.transform
+        conicGradientLayer.transform = CATransform3DIdentity
+        conicGradientLayer.bounds = CGRect(x: 0, y: 0, width: diagonal, height: diagonal)
+        conicGradientLayer.position = CGPoint(
+            x: containerFrame.width * 0.5,
+            y: containerFrame.height * 0.5
+        )
+        conicGradientLayer.transform = currentTransform
+
+        innerHairlineLayer.frame = containerFrame
+        innerHairlineLayer.path = innerPath
+
+        CATransaction.commit()
+    }
+
+    // MARK: - Click Ripple Micro-Interaction
+
+    func triggerClickRipple(at point: CGPoint, diameter: CGFloat) {
+        let rippleSize = max(diameter, 48.0)
+        let frame = CGRect(
+            x: point.x - rippleSize / 2,
+            y: point.y - rippleSize / 2,
+            width: rippleSize,
+            height: rippleSize
+        )
+        let localCircle = CGPath(
+            ellipseIn: CGRect(x: 0, y: 0, width: rippleSize, height: rippleSize),
+            transform: nil
+        )
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        rippleLayer.removeAllAnimations()
+        rippleLayer.frame = frame
+        rippleLayer.path = localCircle
+        rippleLayer.lineWidth = max(settings.borderThickness.lineWidth * 0.65, 2.0)
+        rippleLayer.strokeColor = settings.colorTheme.primaryCGColor
+        rippleLayer.transform = CATransform3DIdentity
+        CATransaction.commit()
+
+        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
+        scaleAnim.fromValue = 0.68
+        scaleAnim.toValue = 1.38
+
+        let opacityAnim = CABasicAnimation(keyPath: "opacity")
+        opacityAnim.fromValue = 0.65
+        opacityAnim.toValue = 0.0
+
+        let group = CAAnimationGroup()
+        group.animations = [scaleAnim, opacityAnim]
+        group.duration = 0.36
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        group.isRemovedOnCompletion = true
+
+        rippleLayer.opacity = 0.0
+        rippleLayer.add(group, forKey: "com.aura.clickRipple")
+    }
+
+    // MARK: - Private Styling & Helpers
+
+    private func applyThemeStyle() {
+        let theme = settings.colorTheme
+        let baseColor = theme.primaryCGColor
+        let glowFactor = CGFloat(settings.glowIntensity)
+        let fillAlpha = CGFloat(settings.fillOpacity)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        conicGradientLayer.colors = theme.cgColors
+
+        tintLayer.fillColor = fillAlpha > 0.002
+            ? baseColor.copy(alpha: fillAlpha)
+            : nil
+
+        outerBloomLayer.strokeColor = glowFactor > 0.01
+            ? baseColor.copy(alpha: 0.13 * glowFactor)
+            : nil
+
+        innerBloomLayer.strokeColor = glowFactor > 0.01
+            ? baseColor.copy(alpha: 0.28 * glowFactor)
+            : nil
+
+        CATransaction.commit()
+    }
+
+    private func syncRotationAnimation() {
+        conicGradientLayer.removeAnimation(forKey: rotationAnimationKey)
+
+        let shouldAnimate = settings.animateGradient &&
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard shouldAnimate else { return }
+
+        let rotation = CABasicAnimation(keyPath: "transform.rotation.z")
+        rotation.fromValue = 0.0
+        rotation.toValue = CGFloat.pi * 2.0
+        rotation.duration = 2.4
+        rotation.repeatCount = .infinity
+        rotation.isRemovedOnCompletion = false
+        conicGradientLayer.add(rotation, forKey: rotationAnimationKey)
+    }
+
+    private func buildCGPath(for spec: HighlightShapeSpec, in localRect: CGRect) -> CGPath {
+        switch spec {
+        case .circle:
+            return CGPath(ellipseIn: localRect, transform: nil)
+        case .roundedRect(_, let cornerRadius):
+            let clampedCorner = min(
+                cornerRadius,
+                min(localRect.width, localRect.height) * 0.5
+            )
+            return CGPath(
+                roundedRect: localRect,
+                cornerWidth: clampedCorner,
+                cornerHeight: clampedCorner,
+                transform: nil
+            )
         }
     }
 }

@@ -4,7 +4,7 @@ import AppKit
 import Combine
 
 /// 应用全局状态管理
-/// 遵循 MVVM 架构模式,提供集中式状态管理
+/// 遵循 MVVM 架构模式，集中管理设置、高亮引擎、权限状态与全局快捷键
 @MainActor
 final class AppState: ObservableObject {
     /// 单例实例
@@ -16,38 +16,71 @@ final class AppState: ObservableObject {
     /// 高亮管理器
     @Published var highlightManager: HighlightManager
 
-    /// Mirror of highlight enabled state to trigger menu title updates
-    @Published var highlightOn: Bool = false
+    /// 高亮开启状态镜像（驱动菜单栏图标状态刷新）
+    @Published private(set) var highlightOn: Bool = false
 
-    /// 键盘快捷键监视器
-    private let keyboardMonitor: KeyboardShortcutMonitor
+    /// 辅助功能权限实时授权状态
+    @Published private(set) var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
 
-    /// 设置窗口控制器
+    // MARK: - Private Collaborators
+
+    private let mouseMonitor: MouseEventMonitoring
+    private let keyboardMonitor: KeyboardShortcutMonitoring
     private var settingsWindowController: SettingsWindowController?
-
-    /// 调试用临时高亮窗口引用
-    private var debugWindow: HighlightWindow?
-
-    /// 订阅集合
     private var cancellables = Set<AnyCancellable>()
 
-    /// 私有初始化确保单例模式
+    private static let firstLaunchKey = "com.aura.hasCompletedFirstLaunch"
+
+    // MARK: - Initialization
+
     private init(
         settingsManager: SettingsManager = SettingsManager(),
         mouseMonitor: MouseEventMonitoring = MouseEventMonitor(),
-        keyboardMonitor: KeyboardShortcutMonitor = KeyboardShortcutMonitor()
+        keyboardMonitor: KeyboardShortcutMonitoring = KeyboardShortcutMonitor()
     ) {
         self.settingsManager = settingsManager
-        self.highlightManager = HighlightManager(settingsManager: settingsManager, mouseMonitor: mouseMonitor)
+        self.mouseMonitor = mouseMonitor
+        self.highlightManager = HighlightManager(
+            settingsManager: settingsManager,
+            mouseMonitor: mouseMonitor
+        )
         self.keyboardMonitor = keyboardMonitor
-        self.settingsWindowController = SettingsWindowController(settingsManager: settingsManager)
+        self.settingsWindowController = SettingsWindowController(
+            settingsManager: settingsManager,
+            appState: self
+        )
 
-        // 启动即自动启用高亮，并显示设置窗口以便用户可见地调整
+        bindStreams()
+
+        // 默认启用高亮引擎
         self.highlightManager.isEnabled = true
-        self.settingsWindowController?.show()
 
-        // 安装全局快捷键：双击 Tab + ~
+        // 首次启动或用户勾选“启动时显示设置”时自动展示设置面板
+        let hasLaunchedBefore = UserDefaults.standard.bool(forKey: Self.firstLaunchKey)
+        if !hasLaunchedBefore || settingsManager.settings.showSettingsOnLaunch {
+            UserDefaults.standard.set(true, forKey: Self.firstLaunchKey)
+            self.settingsWindowController?.show()
+        }
+
         keyboardMonitor.startMonitoring()
+    }
+
+    // MARK: - Reactive Bindings
+
+    private func bindStreams() {
+        highlightManager.$isEnabled
+            .sink { [weak self] enabled in
+                self?.highlightOn = enabled
+            }
+            .store(in: &cancellables)
+
+        mouseMonitor.accessibilityTrustedPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] trusted in
+                self?.isAccessibilityTrusted = trusted
+            }
+            .store(in: &cancellables)
+
         keyboardMonitor.toggleRequested
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in
@@ -55,11 +88,17 @@ final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Mirror highlight enabled for menu title updates
-        highlightManager.$isEnabled
+        keyboardMonitor.flashRequested
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] value in
-                self?.highlightOn = value
+            .sink { [weak self] in
+                self?.flashCursorSpotlight()
+            }
+            .store(in: &cancellables)
+
+        keyboardMonitor.settingsRequested
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in
+                self?.showSettings()
             }
             .store(in: &cancellables)
     }
@@ -67,37 +106,32 @@ final class AppState: ObservableObject {
     // MARK: - Application Actions
 
     /// 退出应用程序
-    /// - Note: 调用 NSApplication.terminate 完全关闭应用
     func quitApplication() {
         NSApplication.shared.terminate(nil)
     }
 
-    /// 显示设置窗口
-    /// - Note: Story 1.4 & 1.5 实现
+    /// 打开或置前设置窗口
     func showSettings() {
         settingsWindowController?.show()
-        print("⚙️ Opened Settings window")
     }
 
-    /// 切换高亮功能
-    /// - Note: Story 1.2 & 1.3 实现
+    /// 切换高亮总开关
     func toggleHighlight() {
         highlightManager.toggle()
-
-        let status = highlightManager.isEnabled ? "ON" : "OFF"
-        print("✨ Highlight is now \(status)")
     }
 
-    /// 调试: 在当前鼠标位置闪现一次高亮
+    /// 请求并跳转至系统辅助功能授权页面
+    func requestAccessibilityPermission() {
+        mouseMonitor.requestAccessibilityPermission(prompt: true)
+    }
+
+    /// 在当前鼠标位置闪现一次聚光光环
+    func flashCursorSpotlight() {
+        highlightManager.flashSpotlightOnce()
+    }
+
+    /// 兼容旧版调试触发方法
     func debugFlashHighlightOnce() {
-        let window = HighlightWindow(settings: settingsManager.settings)
-        self.debugWindow = window
-        let location = NSEvent.mouseLocation
-        window.show(at: location)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            window.hide {
-                self?.debugWindow = nil
-            }
-        }
+        flashCursorSpotlight()
     }
 }
