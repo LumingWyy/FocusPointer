@@ -55,9 +55,10 @@ final class AppState: ObservableObject {
         // 默认启用高亮引擎
         self.highlightManager.isEnabled = true
 
-        // 首次启动或用户勾选“启动时显示设置”时自动展示设置面板
+        // 首次启动或用户勾选“启动时显示设置”时自动展示设置面板（单元测试宿主环境除外）
+        let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let hasLaunchedBefore = UserDefaults.standard.bool(forKey: Self.firstLaunchKey)
-        if !hasLaunchedBefore || settingsManager.settings.showSettingsOnLaunch {
+        if !isRunningUnitTests && (!hasLaunchedBefore || settingsManager.settings.showSettingsOnLaunch) {
             UserDefaults.standard.set(true, forKey: Self.firstLaunchKey)
             self.settingsWindowController?.show()
         }

@@ -83,7 +83,8 @@ final class MouseEventMonitor: ObservableObject, MouseEventMonitoring {
         isPaused = false
         guard !isMonitoring else { return }
 
-        let trusted = checkAccessibilityTrust(prompt: true)
+        let isRunningUnitTests = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        let trusted = checkAccessibilityTrust(prompt: !isRunningUnitTests)
         if !trusted {
             startPermissionPollingIfNeeded()
         }

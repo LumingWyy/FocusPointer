@@ -5,7 +5,6 @@ on:
     branches:
       - main
     paths-ignore:
-      - '**.md'
       - 'docs/**'
       - '.github/**'
       - '!.github/workflows/**'
@@ -28,23 +27,21 @@ jobs:
       - name: 🔍 检查是否需要发布
         id: check
         run: |
-          # 获取当前版本号
-          VERSION=$(grep "MARKETING_VERSION:" project.yml | awk '{print $2}' | tr -d '"')
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          VERSION=$(grep "MARKETING_VERSION:" project.yml | head -n 1 | awk '{print $2}' | tr -d '"')
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
-          # 检查 tag 是否已存在
           if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
-            echo "should_release=false" >> $GITHUB_OUTPUT
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
             echo "⏭️ Tag v${VERSION} 已存在,跳过发布"
           else
-            echo "should_release=true" >> $GITHUB_OUTPUT
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
             echo "✅ 需要创建新版本 v${VERSION}"
           fi
 
   build-and-release:
     needs: check-version
     if: needs.check-version.outputs.should_release == 'true'
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: 📥 Checkout 代码
@@ -52,20 +49,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: 🔧 设置 Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
-
       - name: 📦 安装依赖
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: 🔍 显示环境信息
         run: |
           echo "Version: ${{ needs.check-version.outputs.version }}"
           xcodebuild -version
           swift --version
+          xcodegen --version
 
       - name: 🏗️ 生成 Xcode 项目
         run: |
@@ -87,9 +80,9 @@ jobs:
           VERSION="${{ needs.check-version.outputs.version }}"
           RELEASE_TAG="v${VERSION}"
 
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "release_tag=${RELEASE_TAG}" >> $GITHUB_OUTPUT
-          echo "dmg_name=Aura-${VERSION}.dmg" >> $GITHUB_OUTPUT
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=Aura-${VERSION}.dmg" >> "$GITHUB_OUTPUT"
 
       - name: 🔐 计算校验和
         run: |
@@ -100,51 +93,42 @@ jobs:
       - name: 📝 生成 Release Notes
         id: changelog
         run: |
-          # 获取上一个 tag
           LAST_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
 
-          if [ -z "$LAST_TAG" ]; then
-            # 首次发布
-            CHANGES=$(git log --pretty=format:"- %s (%h)" --reverse)
+          if [ -f "RELEASE_NOTES.md" ]; then
+            cp RELEASE_NOTES.md release-notes.md
           else
-            # 增量更新
-            CHANGES=$(git log ${LAST_TAG}..HEAD --pretty=format:"- %s (%h)")
+            if [ -z "$LAST_TAG" ]; then
+              CHANGES=$(git log --pretty=format:"- %s (%h)" --reverse)
+            else
+              CHANGES=$(git log "${LAST_TAG}..HEAD" --pretty=format:"- %s (%h)")
+            fi
+
+            cat > release-notes.md <<EOF
+## 🎉 What's New / 更新内容
+
+${CHANGES}
+
+## 📥 Installation / 安装
+
+1. Download \`Aura-${{ steps.info.outputs.version }}.dmg\` and drag **Aura** to **Applications**.
+2. Grant Accessibility permission in **System Settings > Privacy & Security > Accessibility**.
+EOF
           fi
 
-          # 保存到文件
-          cat > release-notes.md <<EOF
-          ## 🎉 What's New / 更新内容
+          {
+            echo ""
+            echo "### 🔐 Checksums / 校验和"
+            echo '```'
+            cat build/checksums.txt
+            echo '```'
+            if [ -n "$LAST_TAG" ]; then
+              echo ""
+              echo "**Full Changelog:** https://github.com/${{ github.repository }}/compare/${LAST_TAG}...${{ steps.info.outputs.release_tag }}"
+            fi
+          } >> release-notes.md
 
-          ${CHANGES}
-
-          ## 📥 Installation / 安装
-
-          **English:**
-          1. Download \`Aura-${{ steps.info.outputs.version }}.dmg\`
-          2. Open the DMG file
-          3. Drag Aura to Applications folder
-          4. Grant Accessibility permission in System Settings
-
-          **中文:**
-          1. 下载 \`Aura-${{ steps.info.outputs.version }}.dmg\`
-          2. 打开 DMG 文件
-          3. 将 Aura 拖动到应用程序文件夹
-          4. 在"系统设置 > 隐私与安全性 > 辅助功能"中授权
-
-          ## ✨ Features / 功能
-          - 🖱️ Mouse click highlighting / 鼠标点击高亮效果
-          - 🎨 Multiple color themes / 多种颜色主题
-          - 📏 Adjustable border thickness / 可自定义边框厚度
-          - 🚀 Lightweight, low resource usage / 轻量级,低资源占用
-
-          ## 🔐 Checksums / 校验和
-          See \`checksums.txt\` file / 见 \`checksums.txt\` 文件
-
-          ---
-          **Full Changelog:** https://github.com/\${{ github.repository }}/compare/${LAST_TAG}...${{ steps.info.outputs.release_tag }}
-          EOF
-
-          echo "release_notes_file=release-notes.md" >> $GITHUB_OUTPUT
+          echo "release_notes_file=release-notes.md" >> "$GITHUB_OUTPUT"
 
       - name: 🏷️ 创建 Git Tag
         run: |

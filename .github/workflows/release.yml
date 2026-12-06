@@ -3,25 +3,25 @@ name: Build and Release
 on:
   push:
     tags:
-      - 'v*'  # 触发条件: 推送 v* 标签 (如 v1.0.0)
-  workflow_dispatch:  # 允许手动触发
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-and-release:
-    runs-on: macos-14  # 使用最新的 macOS runner
+    runs-on: macos-latest
 
     steps:
       - name: 📥 Checkout 代码
         uses: actions/checkout@v4
-
-      - name: 🔧 设置 Xcode
-        uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          fetch-depth: 0
 
       - name: 📦 安装 XcodeGen
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: 🔍 显示环境信息
         run: |
@@ -47,8 +47,8 @@ jobs:
         id: version
         run: |
           VERSION=$(defaults read "$(pwd)/build/Export/Aura.app/Contents/Info.plist" CFBundleShortVersionString)
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "dmg_name=Aura-${VERSION}.dmg" >> $GITHUB_OUTPUT
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "dmg_name=Aura-${VERSION}.dmg" >> "$GITHUB_OUTPUT"
 
       - name: 🔐 计算校验和
         run: |
@@ -56,35 +56,28 @@ jobs:
           shasum -a 256 *.dmg > checksums.txt
           cat checksums.txt
 
+      - name: 📝 准备 Release Notes
+        run: |
+          if [ -f "RELEASE_NOTES.md" ]; then
+            cp RELEASE_NOTES.md release-notes.md
+          else
+            echo "## 🎉 Aura v${{ steps.version.outputs.version }}" > release-notes.md
+          fi
+          {
+            echo ""
+            echo "### 🔐 Checksums / 校验和"
+            echo '```'
+            cat build/checksums.txt
+            echo '```'
+          } >> release-notes.md
+
       - name: 📤 创建 GitHub Release
         uses: softprops/action-gh-release@v1
         with:
           files: |
             build/Aura-*.dmg
             build/checksums.txt
-          body: |
-            ## 🎉 Aura v${{ steps.version.outputs.version }}
-
-            ### 📥 下载
-            下载下方的 DMG 文件进行安装
-
-            ### ✨ 功能
-            - 🖱️ 鼠标点击高亮效果
-            - 🎨 多种颜色主题
-            - ⚙️ 可自定义边框厚度
-            - 🚀 轻量级,低资源占用
-
-            ### 📝 安装说明
-            1. 下载 `Aura-${{ steps.version.outputs.version }}.dmg`
-            2. 打开 DMG 文件
-            3. 将 Aura 拖动到应用程序文件夹
-            4. 首次运行时需要在"系统设置 > 隐私与安全性 > 辅助功能"中授权
-
-            ### 🔐 校验和
-            见 `checksums.txt` 文件
-
-            ### 📖 完整文档
-            访问 [README.md](https://github.com/${{ github.repository }}/blob/main/README.md)
+          body_path: release-notes.md
           draft: false
           prerelease: false
         env:

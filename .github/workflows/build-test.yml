@@ -8,20 +8,15 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
 
     steps:
       - name: 📥 Checkout 代码
         uses: actions/checkout@v4
 
-      - name: 🔧 设置 Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
-
       - name: 📦 安装依赖
         run: |
-          brew install xcodegen
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: 🏗️ 生成项目
         run: |
@@ -35,7 +30,8 @@ jobs:
             -configuration Debug \
             -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: 🧪 运行测试
         run: |
@@ -44,7 +40,8 @@ jobs:
             -scheme Aura \
             -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY="-" \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
 
       - name: ✅ 构建成功
         run: echo "✨ 构建和测试通过!"
