@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
 
 /// 高亮效果设置
 /// 用户可自定义的配置选项（完全向后兼容旧版持久化数据）
@@ -37,6 +38,15 @@ struct HighlightSettings: Codable, Equatable {
     /// 启动应用时是否自动打开设置窗口
     var showSettingsOnLaunch: Bool = false
 
+    /// 自定义快捷键：开启 / 关闭高亮
+    var toggleShortcut: KeyboardShortcut = .defaultToggle
+
+    /// 自定义快捷键：闪现定位当前光标
+    var flashShortcut: KeyboardShortcut = .defaultFlash
+
+    /// 自定义快捷键：打开设置面板
+    var settingsShortcut: KeyboardShortcut = .defaultSettings
+
     // MARK: - Computed Metrics
 
     /// 结合厚度档位与倍率后的实际光环直径
@@ -57,7 +67,10 @@ struct HighlightSettings: Codable, Equatable {
         animateGradient: Bool = true,
         showClickRipple: Bool = true,
         highlightRightClick: Bool = false,
-        showSettingsOnLaunch: Bool = false
+        showSettingsOnLaunch: Bool = false,
+        toggleShortcut: KeyboardShortcut = .defaultToggle,
+        flashShortcut: KeyboardShortcut = .defaultFlash,
+        settingsShortcut: KeyboardShortcut = .defaultSettings
     ) {
         self.borderThickness = borderThickness
         self.colorTheme = colorTheme
@@ -70,6 +83,9 @@ struct HighlightSettings: Codable, Equatable {
         self.showClickRipple = showClickRipple
         self.highlightRightClick = highlightRightClick
         self.showSettingsOnLaunch = showSettingsOnLaunch
+        self.toggleShortcut = toggleShortcut
+        self.flashShortcut = flashShortcut
+        self.settingsShortcut = settingsShortcut
     }
 
     // MARK: - Backward-Compatible Codable
@@ -86,6 +102,9 @@ struct HighlightSettings: Codable, Equatable {
         case showClickRipple
         case highlightRightClick
         case showSettingsOnLaunch
+        case toggleShortcut
+        case flashShortcut
+        case settingsShortcut
     }
 
     init(from decoder: Decoder) throws {
@@ -106,6 +125,268 @@ struct HighlightSettings: Codable, Equatable {
         self.showClickRipple = try container.decodeIfPresent(Bool.self, forKey: .showClickRipple) ?? true
         self.highlightRightClick = try container.decodeIfPresent(Bool.self, forKey: .highlightRightClick) ?? false
         self.showSettingsOnLaunch = try container.decodeIfPresent(Bool.self, forKey: .showSettingsOnLaunch) ?? false
+        self.toggleShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .toggleShortcut) ?? .defaultToggle
+        self.flashShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .flashShortcut) ?? .defaultFlash
+        self.settingsShortcut = try container.decodeIfPresent(KeyboardShortcut.self, forKey: .settingsShortcut) ?? .defaultSettings
+    }
+
+    // MARK: - Keyboard Shortcut
+
+    /// 可持久化的全局快捷键模型（与硬件键盘布局解耦，支持组合键与独立功能键 F1-F20）
+    struct KeyboardShortcut: Codable, Equatable {
+        /// 标准化修饰键位掩码
+        static let controlBit: UInt = 1 << 0
+        static let optionBit: UInt  = 1 << 1
+        static let shiftBit: UInt   = 1 << 2
+        static let commandBit: UInt = 1 << 3
+
+        /// macOS Virtual KeyCode
+        var keyCode: UInt16
+
+        /// 标准化修饰键掩码
+        var modifiers: UInt
+
+        /// 是否启用该快捷键
+        var isEnabled: Bool = true
+
+        // MARK: - Presets
+
+        /// 默认开启/关闭快捷键：⌃⌥⌘H
+        static let defaultToggle = KeyboardShortcut(
+            keyCode: UInt16(kVK_ANSI_H),
+            modifiers: controlBit | optionBit | commandBit
+        )
+
+        /// 默认闪现定位快捷键：⌃⌥⌘F
+        static let defaultFlash = KeyboardShortcut(
+            keyCode: UInt16(kVK_ANSI_F),
+            modifiers: controlBit | optionBit | commandBit
+        )
+
+        /// 默认打开设置快捷键：⌃⌥⌘,
+        static let defaultSettings = KeyboardShortcut(
+            keyCode: UInt16(kVK_ANSI_Comma),
+            modifiers: controlBit | optionBit | commandBit
+        )
+
+        /// 常用一键预设（供用户快速选用）
+        static let quickTogglePresets: [(label: String, shortcut: KeyboardShortcut)] = [
+            ("⌃⌥⌘H", .defaultToggle),
+            ("⌘⇧X", KeyboardShortcut(keyCode: UInt16(kVK_ANSI_X), modifiers: commandBit | shiftBit)),
+            ("⌥Space", KeyboardShortcut(keyCode: UInt16(kVK_Space), modifiers: optionBit)),
+            ("F6", KeyboardShortcut(keyCode: UInt16(kVK_F6), modifiers: 0))
+        ]
+
+        // MARK: - Carbon & AppKit Conversion
+
+        /// 转换为 Carbon RegisterEventHotKey 所需的修饰键掩码
+        var carbonModifiers: UInt32 {
+            var mask: UInt32 = 0
+            if (modifiers & Self.controlBit) != 0 { mask |= UInt32(controlKey) }
+            if (modifiers & Self.optionBit) != 0  { mask |= UInt32(optionKey) }
+            if (modifiers & Self.shiftBit) != 0   { mask |= UInt32(shiftKey) }
+            if (modifiers & Self.commandBit) != 0 { mask |= UInt32(cmdKey) }
+            return mask
+        }
+
+        /// 将 NSEvent.ModifierFlags 转换为标准化持久化位掩码
+        static func normalizedModifiers(from flags: NSEvent.ModifierFlags) -> UInt {
+            var result: UInt = 0
+            if flags.contains(.control) { result |= controlBit }
+            if flags.contains(.option)  { result |= optionBit }
+            if flags.contains(.shift)   { result |= shiftBit }
+            if flags.contains(.command) { result |= commandBit }
+            return result
+        }
+
+        /// 将标准化修饰键掩码转为 Apple HIG 标准顺序符号数组
+        static func modifierTokens(for modifiers: UInt) -> [String] {
+            var tokens: [String] = []
+            if (modifiers & controlBit) != 0 { tokens.append("⌃") }
+            if (modifiers & optionBit) != 0  { tokens.append("⌥") }
+            if (modifiers & shiftBit) != 0   { tokens.append("⇧") }
+            if (modifiers & commandBit) != 0 { tokens.append("⌘") }
+            return tokens
+        }
+
+        /// 用于 UI 键帽渲染的符号数组（例如 ["⌘", "⇧", "X"] 或 ["F6"]）
+        var keyTokens: [String] {
+            guard isEnabled else { return [] }
+            var tokens = Self.modifierTokens(for: modifiers)
+            tokens.append(Self.keyLabel(for: keyCode) ?? "Key\(keyCode)")
+            return tokens
+        }
+
+        /// 紧凑可读字符串（例如 "⌃⌥⌘H" 或 "⌥Space"）
+        var displayString: String {
+            guard isEnabled else { return "Disabled" }
+            return keyTokens.joined()
+        }
+
+        // MARK: - Recording & Validation
+
+        enum RecordOutcome: Equatable {
+            case recorded(KeyboardShortcut)
+            case cleared
+            case cancelled
+            case ignored
+        }
+
+        /// 从按键事件解析录制结果
+        static func record(keyCode: UInt16, modifierFlags: NSEvent.ModifierFlags) -> RecordOutcome {
+            // 忽略纯修饰键按下
+            if isModifierOnlyKey(keyCode) {
+                return .ignored
+            }
+
+            let normalized = normalizedModifiers(from: modifierFlags)
+
+            // 无修饰键下按 Esc 取消录制
+            if keyCode == UInt16(kVK_Escape) && normalized == 0 {
+                return .cancelled
+            }
+
+            // 无修饰键下按 Delete / ForwardDelete 清空快捷键
+            if (keyCode == UInt16(kVK_Delete) || keyCode == UInt16(kVK_ForwardDelete)) && normalized == 0 {
+                return .cleared
+            }
+
+            // 必须是可识别按键
+            guard keyLabel(for: keyCode) != nil else {
+                return .ignored
+            }
+
+            // F1-F20 允许单独作为一键开关；普通按键需至少包含 ⌃ / ⌥ / ⌘ 之一，避免干扰日常打字
+            let primaryModifiers = normalized & (controlBit | optionBit | commandBit)
+            guard isFunctionKey(keyCode) || primaryModifiers != 0 else {
+                return .ignored
+            }
+
+            return .recorded(KeyboardShortcut(keyCode: keyCode, modifiers: normalized, isEnabled: true))
+        }
+
+        /// 判断是否为纯修饰键
+        static func isModifierOnlyKey(_ keyCode: UInt16) -> Bool {
+            switch Int(keyCode) {
+            case kVK_Command, kVK_RightCommand,
+                 kVK_Shift, kVK_RightShift,
+                 kVK_Option, kVK_RightOption,
+                 kVK_Control, kVK_RightControl,
+                 kVK_CapsLock, kVK_Function:
+                return true
+            default:
+                return false
+            }
+        }
+
+        /// 判断是否为功能键 F1-F20
+        static func isFunctionKey(_ keyCode: UInt16) -> Bool {
+            switch Int(keyCode) {
+            case kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5,
+                 kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                 kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15,
+                 kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20:
+                return true
+            default:
+                return false
+            }
+        }
+
+        /// Virtual KeyCode 转人类可读键帽文本
+        static func keyLabel(for keyCode: UInt16) -> String? {
+            switch Int(keyCode) {
+            case kVK_ANSI_A: return "A"
+            case kVK_ANSI_B: return "B"
+            case kVK_ANSI_C: return "C"
+            case kVK_ANSI_D: return "D"
+            case kVK_ANSI_E: return "E"
+            case kVK_ANSI_F: return "F"
+            case kVK_ANSI_G: return "G"
+            case kVK_ANSI_H: return "H"
+            case kVK_ANSI_I: return "I"
+            case kVK_ANSI_J: return "J"
+            case kVK_ANSI_K: return "K"
+            case kVK_ANSI_L: return "L"
+            case kVK_ANSI_M: return "M"
+            case kVK_ANSI_N: return "N"
+            case kVK_ANSI_O: return "O"
+            case kVK_ANSI_P: return "P"
+            case kVK_ANSI_Q: return "Q"
+            case kVK_ANSI_R: return "R"
+            case kVK_ANSI_S: return "S"
+            case kVK_ANSI_T: return "T"
+            case kVK_ANSI_U: return "U"
+            case kVK_ANSI_V: return "V"
+            case kVK_ANSI_W: return "W"
+            case kVK_ANSI_X: return "X"
+            case kVK_ANSI_Y: return "Y"
+            case kVK_ANSI_Z: return "Z"
+            case kVK_ANSI_0: return "0"
+            case kVK_ANSI_1: return "1"
+            case kVK_ANSI_2: return "2"
+            case kVK_ANSI_3: return "3"
+            case kVK_ANSI_4: return "4"
+            case kVK_ANSI_5: return "5"
+            case kVK_ANSI_6: return "6"
+            case kVK_ANSI_7: return "7"
+            case kVK_ANSI_8: return "8"
+            case kVK_ANSI_9: return "9"
+            case kVK_ANSI_Grave: return "`"
+            case kVK_ANSI_Minus: return "-"
+            case kVK_ANSI_Equal: return "="
+            case kVK_ANSI_LeftBracket: return "["
+            case kVK_ANSI_RightBracket: return "]"
+            case kVK_ANSI_Backslash: return "\\"
+            case kVK_ANSI_Semicolon: return ";"
+            case kVK_ANSI_Quote: return "'"
+            case kVK_ANSI_Comma: return ","
+            case kVK_ANSI_Period: return "."
+            case kVK_ANSI_Slash: return "/"
+            case kVK_Space: return "Space"
+            case kVK_Tab: return "⇥"
+            case kVK_Return: return "↩"
+            case kVK_LeftArrow: return "←"
+            case kVK_RightArrow: return "→"
+            case kVK_UpArrow: return "↑"
+            case kVK_DownArrow: return "↓"
+            case kVK_Home: return "↖"
+            case kVK_End: return "↘"
+            case kVK_PageUp: return "⇞"
+            case kVK_PageDown: return "⇟"
+            case kVK_F1: return "F1"
+            case kVK_F2: return "F2"
+            case kVK_F3: return "F3"
+            case kVK_F4: return "F4"
+            case kVK_F5: return "F5"
+            case kVK_F6: return "F6"
+            case kVK_F7: return "F7"
+            case kVK_F8: return "F8"
+            case kVK_F9: return "F9"
+            case kVK_F10: return "F10"
+            case kVK_F11: return "F11"
+            case kVK_F12: return "F12"
+            case kVK_F13: return "F13"
+            case kVK_F14: return "F14"
+            case kVK_F15: return "F15"
+            case kVK_F16: return "F16"
+            case kVK_F17: return "F17"
+            case kVK_F18: return "F18"
+            case kVK_F19: return "F19"
+            case kVK_F20: return "F20"
+            case kVK_ANSI_Keypad0: return "Num0"
+            case kVK_ANSI_Keypad1: return "Num1"
+            case kVK_ANSI_Keypad2: return "Num2"
+            case kVK_ANSI_Keypad3: return "Num3"
+            case kVK_ANSI_Keypad4: return "Num4"
+            case kVK_ANSI_Keypad5: return "Num5"
+            case kVK_ANSI_Keypad6: return "Num6"
+            case kVK_ANSI_Keypad7: return "Num7"
+            case kVK_ANSI_Keypad8: return "Num8"
+            case kVK_ANSI_Keypad9: return "Num9"
+            default:
+                return nil
+            }
+        }
     }
 
     // MARK: - Highlight Mode

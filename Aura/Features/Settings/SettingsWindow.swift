@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// 设置窗口生命周期控制器
-/// 采用原生透明标题栏融合设计，确保单实例复用与可靠关闭
+/// 采用原生透明标题栏融合设计，确保单实例复用、可靠关闭以及快捷键录制状态安全复位
 @MainActor
 final class SettingsWindowController: NSObject {
     // MARK: - Properties
@@ -39,14 +39,14 @@ final class SettingsWindowController: NSObject {
         let hostingView = NSHostingView(rootView: settingsView)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
 
-        window.minSize = NSSize(width: 540, height: 620)
-        window.maxSize = NSSize(width: 720, height: 900)
+        window.minSize = NSSize(width: 540, height: 640)
+        window.maxSize = NSSize(width: 720, height: 940)
         window.title = "Aura Settings"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -64,6 +64,7 @@ final class SettingsWindowController: NSObject {
 
     /// 关闭设置窗口
     func close() {
+        appState?.setShortcutRecording(false)
         window?.close()
     }
 }
@@ -72,6 +73,10 @@ final class SettingsWindowController: NSObject {
 
 extension SettingsWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
-        // 保留控制器与窗口实例以便下次毫秒级唤起
+        appState?.setShortcutRecording(false)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        appState?.setShortcutRecording(false)
     }
 }

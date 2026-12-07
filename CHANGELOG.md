@@ -2,6 +2,14 @@
 
 All notable changes to **Aura (FocusPointer)** are documented in this file.
 
+## [1.3] - 2026-12-07
+
+### ✨ Features & UX / 新功能与体验优化
+- **Customizable Global Keyboard Shortcuts**: Added an interactive click-to-record shortcut recorder in Settings for **Toggle Highlight On/Off**, **Locate Cursor Spotlight**, and **Open Settings**, complete with live modifier keycap previews, 1-click presets (`⌃⌥⌘H`, `⌘⇧X`, `⌥Space`, `F6`), single-key `F1–F20` support, automatic duplicate conflict resolution, and dynamic shortcut badges in the Menu Bar popover.
+  - **自定义全局快捷键录制器**：支持在设置面板中自由点击录制「开启/关闭高亮」「闪现定位光标」「打开设置」快捷键，提供修饰键实时预览、常用一键预设（`⌃⌥⌘H`、`⌘⇧X`、`⌥Space`、`F6`）以及 `F1–F20` 单键触发支持，菜单栏同步展示当前快捷键。
+- **Native Carbon HotKey Engine & Zero Permission Nagging**: Migrated `KeyboardShortcutMonitor` to `Carbon.HIToolbox` (`RegisterEventHotKey`) so global shortcuts work reliably across all apps and ad-hoc updates without Accessibility prompts; removed all startup `AXIsProcessTrustedWithOptions` popups, automatic System Settings redirects, and permission reminder banners from `MouseEventMonitor`, `MenuBarView`, and `SettingsView`.
+  - **原生 Carbon 热键引擎与零权限提醒**：全局热键切换至无需辅助功能权限的 `RegisterEventHotKey`；彻底移除启动时的权限弹窗、自动打开系统设置及菜单栏/设置页中的所有权限提醒提示。
+
 ## [1.2] - 2026-12-06
 
 ### ⚡ Performance / 性能优化

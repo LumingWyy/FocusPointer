@@ -1,9 +1,10 @@
 import XCTest
+import AppKit
+import Carbon.HIToolbox
 @testable import Aura
 
 final class SettingsManagerTests: XCTestCase {
     func testPersistenceAcrossInstances() throws {
-        // Arrange: use isolated UserDefaults suite
         let suiteName = "com.aura.tests.settings.\(UUID().uuidString)"
         guard let ud = UserDefaults(suiteName: suiteName) else {
             XCTFail("Failed to create UserDefaults suite")
@@ -12,24 +13,30 @@ final class SettingsManagerTests: XCTestCase {
 
         let manager1 = SettingsManager(userDefaults: ud)
 
-        // Act: change and persist settings
+        let customToggle = HighlightSettings.KeyboardShortcut(
+            keyCode: UInt16(kVK_F6),
+            modifiers: 0,
+            isEnabled: true
+        )
+
         manager1.settings.borderThickness = .large
         manager1.settings.colorTheme = .sunset
         manager1.settings.highlightMode = .halo
         manager1.settings.haloScale = .spacious
         manager1.settings.fadeSpeed = .snappy
         manager1.settings.highlightRightClick = true
+        manager1.settings.toggleShortcut = customToggle
 
-        // Create a second manager reading from the same store
         let manager2 = SettingsManager(userDefaults: ud)
 
-        // Assert: values are persisted
         XCTAssertEqual(manager2.settings.borderThickness, .large)
         XCTAssertEqual(manager2.settings.colorTheme, .sunset)
         XCTAssertEqual(manager2.settings.highlightMode, .halo)
         XCTAssertEqual(manager2.settings.haloScale, .spacious)
         XCTAssertEqual(manager2.settings.fadeSpeed, .snappy)
         XCTAssertTrue(manager2.settings.highlightRightClick)
+        XCTAssertEqual(manager2.settings.toggleShortcut, customToggle)
+        XCTAssertEqual(manager2.settings.toggleShortcut.displayString, "F6")
     }
 
     func testBackwardCompatibilityWithLegacyJSON() throws {
@@ -39,7 +46,6 @@ final class SettingsManagerTests: XCTestCase {
             return
         }
 
-        // Simulate v1.0 saved JSON with only borderThickness and colorTheme
         let legacyJSON = #"{"borderThickness":"大","colorTheme":"蓝色主题"}"#.data(using: .utf8)!
         ud.set(legacyJSON, forKey: "com.aura.highlightSettings")
 
@@ -49,6 +55,50 @@ final class SettingsManagerTests: XCTestCase {
         XCTAssertEqual(manager.settings.highlightMode, .smart)
         XCTAssertEqual(manager.settings.haloScale, .regular)
         XCTAssertEqual(manager.settings.fadeSpeed, .balanced)
+        XCTAssertEqual(manager.settings.toggleShortcut, .defaultToggle)
+        XCTAssertEqual(manager.settings.flashShortcut, .defaultFlash)
+        XCTAssertEqual(manager.settings.settingsShortcut, .defaultSettings)
+    }
+
+    func testShortcutRecordingValidationAndFormatting() {
+        typealias Shortcut = HighlightSettings.KeyboardShortcut
+
+        // 1. Bare alphanumeric key without primary modifiers is ignored so typing isn't hijacked
+        let bareLetter = Shortcut.record(keyCode: UInt16(kVK_ANSI_H), modifierFlags: [])
+        XCTAssertEqual(bareLetter, .ignored)
+
+        // 2. Shift-only letter is ignored
+        let shiftOnlyLetter = Shortcut.record(keyCode: UInt16(kVK_ANSI_H), modifierFlags: [.shift])
+        XCTAssertEqual(shiftOnlyLetter, .ignored)
+
+        // 3. Standalone Function key (F6) is allowed for single-key quick toggle
+        let f6Outcome = Shortcut.record(keyCode: UInt16(kVK_F6), modifierFlags: [])
+        XCTAssertEqual(
+            f6Outcome,
+            .recorded(Shortcut(keyCode: UInt16(kVK_F6), modifiers: 0, isEnabled: true))
+        )
+
+        // 4. Command + Shift + X records and formats in Apple HIG symbol order
+        let cmdShiftX = Shortcut.record(
+            keyCode: UInt16(kVK_ANSI_X),
+            modifierFlags: [.command, .shift]
+        )
+        if case .recorded(let recorded) = cmdShiftX {
+            XCTAssertEqual(recorded.keyTokens, ["⇧", "⌘", "X"])
+            XCTAssertEqual(recorded.displayString, "⇧⌘X")
+        } else {
+            XCTFail("Expected ⇧⌘X to be recorded")
+        }
+
+        // 5. Escape cancels and Delete clears
+        XCTAssertEqual(
+            Shortcut.record(keyCode: UInt16(kVK_Escape), modifierFlags: []),
+            .cancelled
+        )
+        XCTAssertEqual(
+            Shortcut.record(keyCode: UInt16(kVK_Delete), modifierFlags: []),
+            .cleared
+        )
     }
 
     func testAllColorThemesHaveSeamlessClosedLoopStops() {
@@ -73,6 +123,10 @@ final class SettingsManagerTests: XCTestCase {
         manager.settings.colorTheme = .gold
         manager.settings.borderThickness = .small
         manager.settings.highlightMode = .frame
+        manager.settings.toggleShortcut = HighlightSettings.KeyboardShortcut(
+            keyCode: UInt16(kVK_F5),
+            modifiers: 0
+        )
         manager.resetToDefault()
 
         XCTAssertEqual(manager.settings, .default)

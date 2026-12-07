@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 现代化 macOS 控制中心风格菜单栏面板
-/// 支持一键启停、模式快切、主题快选、光标闪现定位与权限引导
+/// 支持一键启停、模式快切、主题快选与光标闪现定位（无任何权限打扰弹窗）
 struct MenuBarView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var highlightManager: HighlightManager
@@ -25,10 +25,6 @@ private struct MenuBarContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
-
-            if !appState.isAccessibilityTrusted {
-                permissionBanner
-            }
 
             Divider()
                 .opacity(0.5)
@@ -84,15 +80,23 @@ private struct MenuBarContentView: View {
                     Text("Aura")
                         .font(.system(size: 14, weight: .semibold))
 
-                    Text("⌃⌥⌘H")
-                        .font(.system(size: 10, weight: .medium, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.primary.opacity(0.07))
-                        )
+                    if settingsManager.settings.toggleShortcut.isEnabled {
+                        Button {
+                            appState.showSettings()
+                        } label: {
+                            Text(settingsManager.settings.toggleShortcut.displayString)
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.07))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click to customize toggle shortcut")
+                    }
                 }
 
                 HStack(spacing: 5) {
@@ -124,42 +128,6 @@ private struct MenuBarContentView: View {
             .controlSize(.small)
             .accessibilityLabel("Enable Highlight")
         }
-    }
-
-    // MARK: - Permission Warning
-
-    private var permissionBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.shield.fill")
-                .foregroundStyle(.orange)
-                .font(.system(size: 15))
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Accessibility Needed")
-                    .font(.system(size: 11, weight: .semibold))
-                Text("Required to follow global clicks")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button("Grant") {
-                appState.requestAccessibilityPermission()
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .controlSize(.small)
-        }
-        .padding(9)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.orange.opacity(0.12))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.28), lineWidth: 1)
-                )
-        )
     }
 
     // MARK: - Quick Mode Picker
@@ -280,11 +248,15 @@ private struct MenuBarContentView: View {
     // MARK: - Footer Actions
 
     private var footerActions: some View {
-        HStack(spacing: 6) {
+        let flashHint = settingsManager.settings.flashShortcut.isEnabled
+            ? settingsManager.settings.flashShortcut.displayString
+            : nil
+
+        return HStack(spacing: 6) {
             MenuActionButton(
                 title: "Locate",
                 symbol: "scope",
-                shortcut: "⌃⌥⌘F"
+                shortcut: flashHint
             ) {
                 appState.flashCursorSpotlight()
             }

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Aura 偏好设置与实时交互预览面板
-/// 严格遵循 Apple Human Interface Guidelines，自动适配浅色/深色外观与减少动态效果
+/// 严格遵循 Apple Human Interface Guidelines，内置点击即录制的自定义快捷键设置且无任何权限提醒打扰
 struct SettingsView: View {
     @ObservedObject var settingsManager: SettingsManager
     var appState: AppState? = nil
@@ -13,6 +13,13 @@ struct SettingsView: View {
 
     @State private var previewDarkBackdrop = true
     @State private var showResetConfirmation = false
+    @State private var activeRecorderTarget: ShortcutTarget? = nil
+
+    fileprivate enum ShortcutTarget: Equatable {
+        case toggle
+        case flash
+        case settings
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,13 +35,15 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     interactivePreviewCard
 
+                    shortcutsSectionCard
+
                     modeSectionCard
 
                     colorThemeSectionCard
 
                     appearanceTuningCard
 
-                    behaviorAndShortcutsCard
+                    behaviorSectionCard
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 20)
@@ -47,8 +56,15 @@ struct SettingsView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
         }
-        .frame(minWidth: 540, idealWidth: 580, minHeight: 620, idealHeight: 700)
+        .frame(minWidth: 540, idealWidth: 580, minHeight: 640, idealHeight: 740)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: activeRecorderTarget) { newValue in
+            appState?.setShortcutRecording(newValue != nil)
+        }
+        .onDisappear {
+            activeRecorderTarget = nil
+            appState?.setShortcutRecording(false)
+        }
     }
 
     // MARK: - Header Bar
@@ -93,7 +109,7 @@ struct SettingsView: View {
                     Text("Aura")
                         .font(.system(size: 19, weight: .bold))
 
-                    Text("v1.2")
+                    Text("v1.3")
                         .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -110,60 +126,6 @@ struct SettingsView: View {
             }
 
             Spacer()
-
-            permissionStatusPill
-        }
-    }
-
-    @ViewBuilder
-    private var permissionStatusPill: some View {
-        let trusted = appState?.isAccessibilityTrusted ?? AXIsProcessTrusted()
-        if trusted {
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(.green)
-                    .font(.system(size: 12))
-                Text("Accessibility Ready")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule()
-                    .fill(Color.green.opacity(0.10))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.green.opacity(0.25), lineWidth: 1)
-                    )
-            )
-        } else {
-            Button {
-                if let appState = appState {
-                    appState.requestAccessibilityPermission()
-                } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                    NSWorkspace.shared.open(url)
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.shield.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 12))
-                    Text("Grant Accessibility")
-                        .font(.system(size: 11.5, weight: .semibold))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(
-                    Capsule()
-                        .fill(Color.orange.opacity(0.15))
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
-                        )
-                )
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -206,9 +168,214 @@ struct SettingsView: View {
                     isDarkBackdrop: previewDarkBackdrop,
                     reduceMotion: reduceMotion
                 )
-                .frame(height: 164)
+                .frame(height: 158)
             }
         }
+    }
+
+    // MARK: - Custom Keyboard Shortcuts Card
+
+    private var shortcutsSectionCard: some View {
+        SettingsCardContainer {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    SectionTitle(title: "Quick Toggle & Global Shortcuts", symbol: "keyboard")
+                    Spacer()
+                    Text("Click shortcut box to record · F1–F20 or modifier combo")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                // 主开关快捷键（支持一键预设与自由录制）
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Toggle Highlight On / Off")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text("Instantly enable or pause pointer highlighting anywhere")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer()
+
+                        ShortcutRecorderButton(
+                            shortcut: settingsManager.settings.toggleShortcut,
+                            defaultShortcut: .defaultToggle,
+                            isRecording: activeRecorderTarget == .toggle,
+                            onBeginRecording: {
+                                activeRecorderTarget = .toggle
+                            },
+                            onCancelRecording: {
+                                if activeRecorderTarget == .toggle {
+                                    activeRecorderTarget = nil
+                                }
+                            },
+                            onUpdate: { updated in
+                                applyShortcut(updated, for: .toggle)
+                                activeRecorderTarget = nil
+                            }
+                        )
+                    }
+
+                    // 快捷预设胶囊
+                    HStack(spacing: 6) {
+                        Text("Quick Presets:")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+
+                        ForEach(HighlightSettings.KeyboardShortcut.quickTogglePresets, id: \.label) { preset in
+                            let isCurrent = settingsManager.settings.toggleShortcut == preset.shortcut
+                            Button {
+                                activeRecorderTarget = nil
+                                applyShortcut(preset.shortcut, for: .toggle)
+                            } label: {
+                                Text(preset.label)
+                                    .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        Capsule()
+                                            .fill(isCurrent ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.05))
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .strokeBorder(
+                                                isCurrent ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.08),
+                                                lineWidth: 1
+                                            )
+                                    )
+                                    .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(11)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.03))
+                )
+
+                Divider().opacity(0.4)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Locate Cursor Spotlight")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Flash a halo pulse at the current pointer position")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    ShortcutRecorderButton(
+                        shortcut: settingsManager.settings.flashShortcut,
+                        defaultShortcut: .defaultFlash,
+                        isRecording: activeRecorderTarget == .flash,
+                        onBeginRecording: {
+                            activeRecorderTarget = .flash
+                        },
+                        onCancelRecording: {
+                            if activeRecorderTarget == .flash {
+                                activeRecorderTarget = nil
+                            }
+                        },
+                        onUpdate: { updated in
+                            applyShortcut(updated, for: .flash)
+                            activeRecorderTarget = nil
+                        }
+                    )
+                }
+
+                Divider().opacity(0.4)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Open Settings Window")
+                            .font(.system(size: 12.5, weight: .medium))
+                        Text("Bring Aura preferences to the front")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    ShortcutRecorderButton(
+                        shortcut: settingsManager.settings.settingsShortcut,
+                        defaultShortcut: .defaultSettings,
+                        isRecording: activeRecorderTarget == .settings,
+                        onBeginRecording: {
+                            activeRecorderTarget = .settings
+                        },
+                        onCancelRecording: {
+                            if activeRecorderTarget == .settings {
+                                activeRecorderTarget = nil
+                            }
+                        },
+                        onUpdate: { updated in
+                            applyShortcut(updated, for: .settings)
+                            activeRecorderTarget = nil
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /// 写入新快捷键并自动解除与其他动作的按键冲突
+    private func applyShortcut(_ newShortcut: HighlightSettings.KeyboardShortcut, for target: ShortcutTarget) {
+        var updated = settingsManager.settings
+
+        switch target {
+        case .toggle:
+            updated.toggleShortcut = newShortcut
+            if newShortcut.isEnabled {
+                if updated.flashShortcut.isEnabled &&
+                    updated.flashShortcut.keyCode == newShortcut.keyCode &&
+                    updated.flashShortcut.modifiers == newShortcut.modifiers {
+                    updated.flashShortcut.isEnabled = false
+                }
+                if updated.settingsShortcut.isEnabled &&
+                    updated.settingsShortcut.keyCode == newShortcut.keyCode &&
+                    updated.settingsShortcut.modifiers == newShortcut.modifiers {
+                    updated.settingsShortcut.isEnabled = false
+                }
+            }
+
+        case .flash:
+            updated.flashShortcut = newShortcut
+            if newShortcut.isEnabled {
+                if updated.toggleShortcut.isEnabled &&
+                    updated.toggleShortcut.keyCode == newShortcut.keyCode &&
+                    updated.toggleShortcut.modifiers == newShortcut.modifiers {
+                    updated.toggleShortcut.isEnabled = false
+                }
+                if updated.settingsShortcut.isEnabled &&
+                    updated.settingsShortcut.keyCode == newShortcut.keyCode &&
+                    updated.settingsShortcut.modifiers == newShortcut.modifiers {
+                    updated.settingsShortcut.isEnabled = false
+                }
+            }
+
+        case .settings:
+            updated.settingsShortcut = newShortcut
+            if newShortcut.isEnabled {
+                if updated.toggleShortcut.isEnabled &&
+                    updated.toggleShortcut.keyCode == newShortcut.keyCode &&
+                    updated.toggleShortcut.modifiers == newShortcut.modifiers {
+                    updated.toggleShortcut.isEnabled = false
+                }
+                if updated.flashShortcut.isEnabled &&
+                    updated.flashShortcut.keyCode == newShortcut.keyCode &&
+                    updated.flashShortcut.modifiers == newShortcut.modifiers {
+                    updated.flashShortcut.isEnabled = false
+                }
+            }
+        }
+
+        settingsManager.settings = updated
     }
 
     // MARK: - Highlight Mode Card
@@ -371,12 +538,12 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Behavior & Shortcuts Card
+    // MARK: - Motion & Input Behavior Card
 
-    private var behaviorAndShortcutsCard: some View {
+    private var behaviorSectionCard: some View {
         SettingsCardContainer {
             VStack(alignment: .leading, spacing: 13) {
-                SectionTitle(title: "Motion, Input & Shortcuts", symbol: "command")
+                SectionTitle(title: "Motion & Input", symbol: "hand.tap")
 
                 ToggleRow(
                     title: "Dynamic Gradient Rotation",
@@ -407,21 +574,6 @@ struct SettingsView: View {
                     subtitle: "Show this window automatically when Aura starts",
                     isOn: $settingsManager.settings.showSettingsOnLaunch
                 )
-
-                Divider().opacity(0.4)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Global Keyboard Shortcuts")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-
-                    HStack(spacing: 12) {
-                        ShortcutBadgeItem(label: "Toggle", keys: ["⌃", "⌥", "⌘", "H"])
-                        ShortcutBadgeItem(label: "Locate Cursor", keys: ["⌃", "⌥", "⌘", "F"])
-                        ShortcutBadgeItem(label: "Settings", keys: ["⌃", "⌥", "⌘", ","])
-                    }
-                }
-                .padding(.top, 2)
             }
         }
     }
@@ -431,6 +583,7 @@ struct SettingsView: View {
     private var footerBar: some View {
         HStack {
             Button {
+                activeRecorderTarget = nil
                 settingsManager.resetToDefault()
                 showResetConfirmation = true
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
@@ -451,6 +604,7 @@ struct SettingsView: View {
 
             if let appState = appState {
                 Button {
+                    activeRecorderTarget = nil
                     appState.flashCursorSpotlight()
                 } label: {
                     Label("Test on Screen", systemImage: "scope")
@@ -461,6 +615,7 @@ struct SettingsView: View {
             }
 
             Button("Done") {
+                activeRecorderTarget = nil
                 if let onClose = onClose {
                     onClose()
                 } else {
@@ -472,6 +627,188 @@ struct SettingsView: View {
             .controlSize(.regular)
             .keyboardShortcut(.defaultAction)
         }
+    }
+}
+
+// MARK: - Interactive Shortcut Recorder Button
+
+private struct ShortcutRecorderButton: View {
+    let shortcut: HighlightSettings.KeyboardShortcut
+    let defaultShortcut: HighlightSettings.KeyboardShortcut
+    let isRecording: Bool
+    let onBeginRecording: () -> Void
+    let onCancelRecording: () -> Void
+    let onUpdate: (HighlightSettings.KeyboardShortcut) -> Void
+
+    @State private var liveModifierPreview: [String] = []
+    @State private var localEventMonitor: Any? = nil
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button {
+                if isRecording {
+                    onCancelRecording()
+                } else {
+                    onBeginRecording()
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    if isRecording {
+                        if liveModifierPreview.isEmpty {
+                            Text("Press keys…")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        } else {
+                            ForEach(liveModifierPreview, id: \.self) { token in
+                                KeycapPill(text: token, isHighlighted: true)
+                            }
+                            Text("…")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    } else if shortcut.isEnabled {
+                        ForEach(shortcut.keyTokens, id: \.self) { token in
+                            KeycapPill(text: token, isHighlighted: false)
+                        }
+                    } else {
+                        Text("Record Shortcut")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .frame(minWidth: 112, minHeight: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            isRecording
+                                ? Color.accentColor.opacity(0.12)
+                                : Color.primary.opacity(0.05)
+                        )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(
+                            isRecording
+                                ? Color.accentColor
+                                : Color.primary.opacity(0.14),
+                            lineWidth: isRecording ? 1.5 : 1
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .help(isRecording ? "Press shortcut (Esc to cancel, Delete to disable)" : "Click to record custom shortcut")
+
+            // 清空/禁用按钮
+            if shortcut.isEnabled && !isRecording {
+                Button {
+                    var cleared = shortcut
+                    cleared.isEnabled = false
+                    onUpdate(cleared)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .help("Disable this shortcut")
+            }
+
+            // 恢复默认按钮
+            if shortcut != defaultShortcut && !isRecording {
+                Button {
+                    onUpdate(defaultShortcut)
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Reset to default (\(defaultShortcut.displayString))")
+            }
+        }
+        .onChange(of: isRecording) { recording in
+            if recording {
+                startCapturingKeyEvents()
+            } else {
+                stopCapturingKeyEvents()
+            }
+        }
+        .onDisappear {
+            stopCapturingKeyEvents()
+        }
+    }
+
+    private func startCapturingKeyEvents() {
+        stopCapturingKeyEvents()
+        liveModifierPreview = []
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            if event.type == .flagsChanged {
+                let norm = HighlightSettings.KeyboardShortcut.normalizedModifiers(from: event.modifierFlags)
+                liveModifierPreview = HighlightSettings.KeyboardShortcut.modifierTokens(for: norm)
+                return nil
+            }
+
+            guard event.type == .keyDown else { return event }
+
+            switch HighlightSettings.KeyboardShortcut.record(
+                keyCode: event.keyCode,
+                modifierFlags: event.modifierFlags
+            ) {
+            case .recorded(let recorded):
+                stopCapturingKeyEvents()
+                onUpdate(recorded)
+                return nil
+
+            case .cleared:
+                stopCapturingKeyEvents()
+                var disabled = shortcut
+                disabled.isEnabled = false
+                onUpdate(disabled)
+                return nil
+
+            case .cancelled:
+                stopCapturingKeyEvents()
+                onCancelRecording()
+                return nil
+
+            case .ignored:
+                return nil
+            }
+        }
+    }
+
+    private func stopCapturingKeyEvents() {
+        if let monitor = localEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            localEventMonitor = nil
+        }
+        liveModifierPreview = []
+    }
+}
+
+private struct KeycapPill: View {
+    let text: String
+    let isHighlighted: Bool
+
+    var body: some View {
+        Text(text)
+        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+        .padding(.horizontal, 5)
+        .frame(minWidth: 18, minHeight: 18)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(isHighlighted ? Color.accentColor.opacity(0.20) : Color.primary.opacity(0.08))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .strokeBorder(
+                            isHighlighted ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.14),
+                            lineWidth: 0.75
+                        )
+                )
+        )
     }
 }
 
@@ -647,7 +984,6 @@ private struct InteractiveStageCanvas: View {
                     .opacity(stageOpacity)
             }
         } else {
-            // 默认静态/旋转展示态
             let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
             if settings.highlightMode == .halo {
                 Circle()
@@ -852,35 +1188,6 @@ private struct ToggleRow: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-        }
-    }
-}
-
-private struct ShortcutBadgeItem: View {
-    let label: String
-    let keys: [String]
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 2) {
-                ForEach(keys, id: \.self) { key in
-                    Text(key)
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(0.07))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
-                                )
-                        )
-                }
-            }
         }
     }
 }

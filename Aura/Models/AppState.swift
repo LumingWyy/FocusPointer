@@ -4,7 +4,7 @@ import AppKit
 import Combine
 
 /// 应用全局状态管理
-/// 遵循 MVVM 架构模式，集中管理设置、高亮引擎、权限状态与全局快捷键
+/// 遵循 MVVM 架构模式，集中管理设置、高亮引擎与自定义全局快捷键
 @MainActor
 final class AppState: ObservableObject {
     /// 单例实例
@@ -18,9 +18,6 @@ final class AppState: ObservableObject {
 
     /// 高亮开启状态镜像（驱动菜单栏图标状态刷新）
     @Published private(set) var highlightOn: Bool = false
-
-    /// 辅助功能权限实时授权状态
-    @Published private(set) var isAccessibilityTrusted: Bool = AXIsProcessTrusted()
 
     // MARK: - Private Collaborators
 
@@ -50,6 +47,13 @@ final class AppState: ObservableObject {
             appState: self
         )
 
+        let initial = settingsManager.settings
+        keyboardMonitor.updateShortcuts(
+            toggle: initial.toggleShortcut,
+            flash: initial.flashShortcut,
+            settings: initial.settingsShortcut
+        )
+
         bindStreams()
 
         // 默认启用高亮引擎
@@ -75,10 +79,13 @@ final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        mouseMonitor.accessibilityTrustedPublisher
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] trusted in
-                self?.isAccessibilityTrusted = trusted
+        settingsManager.$settings
+            .sink { [weak self] settings in
+                self?.keyboardMonitor.updateShortcuts(
+                    toggle: settings.toggleShortcut,
+                    flash: settings.flashShortcut,
+                    settings: settings.settingsShortcut
+                )
             }
             .store(in: &cancellables)
 
@@ -113,6 +120,7 @@ final class AppState: ObservableObject {
 
     /// 打开或置前设置窗口
     func showSettings() {
+        setShortcutRecording(false)
         settingsWindowController?.show()
     }
 
@@ -121,9 +129,9 @@ final class AppState: ObservableObject {
         highlightManager.toggle()
     }
 
-    /// 请求并跳转至系统辅助功能授权页面
-    func requestAccessibilityPermission() {
-        mouseMonitor.requestAccessibilityPermission(prompt: true)
+    /// 录制快捷键期间临时挂起全局热键触发，防止按键冲突
+    func setShortcutRecording(_ recording: Bool) {
+        keyboardMonitor.setSuspended(recording)
     }
 
     /// 在当前鼠标位置闪现一次聚光光环
